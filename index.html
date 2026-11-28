@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="兰影馆是 @alanhuqi 的个人 AI 人像展厅，收录古风、清冷与生活感肖像作品。" />
+  <title>兰影馆 · @alanhuqi</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600&family=Noto+Serif+SC:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='4' y='4' width='56' height='56' fill='none' stroke='%232a4a52' stroke-width='2'/%3E%3Ctext x='32' y='44' text-anchor='middle' font-size='32' font-family='serif' fill='%232a4a52'%3E兰%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <a class="skip-link" href="#gallery">跳到作品</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="#top" id="top">
+        <span class="monogram" aria-hidden="true">兰</span>
+        <span class="brand-text">
+          <span class="brand-name">兰影馆</span>
+          <span class="brand-sub">@alanhuqi 的 AI 人像展厅</span>
+        </span>
+      </a>
+      <nav class="nav" aria-label="页面导航">
+        <a href="#gallery">作品</a>
+        <a href="#about">关于</a>
+        <a href="https://x.com/alanhuqi" target="_blank" rel="noopener noreferrer">关注</a>
+      </nav>
+    </div>
+  </header>
+
+  <section class="hero">
+    <p class="hero-kicker">古风 · 清冷 · 生活感</p>
+    <h1>窗光照见的人像，收成一馆。</h1>
+    <p class="hero-lead">这里只收录 <a href="https://x.com/alanhuqi" target="_blank" rel="noopener noreferrer">@alanhuqi</a> 在 X 上公开发布的 AI 人像作品。提示词来自原帖或作者自回；未能取到的会如实标明。</p>
+    <p class="hero-stats" id="hero-stats"></p>
+  </section>
+
+  <main id="gallery" class="gallery-wrap">
+    <div class="toolbar">
+      <label class="search-box">
+        <span class="visually-hidden">搜索作品</span>
+        <input type="search" id="search" placeholder="搜索标题、说明或图片描述…" autocomplete="off" />
+      </label>
+      <div class="filters" id="filters" role="tablist" aria-label="分类"></div>
+      <p class="result-count" id="result-count" aria-live="polite"></p>
+    </div>
+    <div class="grid" id="grid"></div>
+    <p class="empty" id="empty" hidden>没有找到符合条件的作品。</p>
+  </main>
+
+  <section class="about" id="about">
+    <div class="about-inner">
+      <h2>关于兰影馆</h2>
+      <p>兰影馆是一个静态个人展厅，用来安置 <a href="https://x.com/alanhuqi" target="_blank" rel="noopener noreferrer">@alanhuqi</a> 的 AI 人像。作者在 X 上的自我介绍是「AI 人像 · 古风 / 清冷 / 生活感」，也常写可复用的提示词，题材里还能看到校园、时尚街拍与运动瞬间。</p>
+      <p>每幅作品都指向对应的原帖。标题与短句由展厅根据原帖整理，并不冒充作者题写；完整提示词则尽量按原帖照录。部分早期作品在评论区放了提示词，这次未能完整取回，页面会写明「暂未取到提示词」。</p>
+      <p>若你喜欢这些画面，欢迎到 X 关注、返图，或把某幅作品的提示词带走再用。</p>
+      <p class="about-follow">
+        <a class="follow-btn" href="https://x.com/alanhuqi" target="_blank" rel="noopener noreferrer">在 X 上关注 @alanhuqi</a>
+      </p>
+    </div>
+  </section>
+
+  <footer class="site-footer">
+    <p>兰影馆 · 作品与提示词版权归 <a href="https://x.com/alanhuqi" target="_blank" rel="noopener noreferrer">@alanhuqi</a> 所有</p>
+  </footer>
+
+  <div class="lightbox" id="lightbox" hidden role="dialog" aria-modal="true" aria-labelledby="lb-title">
+    <button class="lb-close" id="lb-close" aria-label="关闭">×</button>
+    <button class="lb-prev" id="lb-prev" aria-label="上一张">‹</button>
+    <button class="lb-next" id="lb-next" aria-label="下一张">›</button>
+    <div class="lb-stage">
+      <img id="lb-image" alt="" />
+    </div>
+    <div class="lb-panel">
+      <p class="lb-num" id="lb-num"></p>
+      <h3 id="lb-title"></h3>
+      <p class="lb-desc" id="lb-desc"></p>
+      <p class="lb-meta" id="lb-meta"></p>
+      <div class="lb-actions">
+        <button type="button" id="lb-copy-prompt">复制提示词</button>
+        <button type="button" id="lb-copy-link">复制链接</button>
+        <button type="button" id="lb-download">下载图片</button>
+        <a id="lb-original" href="#" target="_blank" rel="noopener noreferrer">查看原帖</a>
+      </div>
+      <div class="lb-prompt-wrap">
+        <h4>提示词</h4>
+        <pre id="lb-prompt"></pre>
+      </div>
+    </div>
+  </div>
+
+  <script src="works.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
