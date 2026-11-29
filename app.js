@@ -1,4 +1,10 @@
 (() => {
+  // Canonical origin for crawlable share pages (w/001/).
+  // Keep in sync with SITE_ORIGIN in scripts/build-shares.js.
+  // X's crawler drops URL fragments and does not run this script, so previews
+  // come from those static pages — not from /#编号.
+  const SITE_ORIGIN = "https://alanhuqi.github.io";
+
   const works = Array.isArray(window.WORKS) ? window.WORKS.slice() : [];
   // Display newest first; numbers stay chronological.
   const ordered = works.slice().sort((a, b) => b.n - a.n);
@@ -20,6 +26,7 @@
   const lbOriginal = document.getElementById("lb-original");
   const lbCopyPrompt = document.getElementById("lb-copy-prompt");
   const lbCopyLink = document.getElementById("lb-copy-link");
+  const lbShare = document.getElementById("lb-share");
   const lbDownload = document.getElementById("lb-download");
 
   const cats = ["全部", ...unique(works.map((w) => w.category))];
@@ -167,6 +174,9 @@
     lbPrompt.textContent = prompt || "暂未取到提示词";
     lbCopyPrompt.disabled = !prompt;
     lbOriginal.href = w.url || `https://x.com/alanhuqi/status/${w.id}`;
+    lbShare.href = xIntentUrl(w);
+    lbShare.dataset.shareUrl = workShareUrl(w);
+    lbShare.setAttribute("aria-label", `把「${w.title}」分享到 X`);
     document.getElementById("lb-prev").style.visibility =
       srcs.length > 1 || siblingWork(-1) ? "visible" : "hidden";
     document.getElementById("lb-next").style.visibility =
@@ -226,8 +236,7 @@
 
   lbCopyLink.addEventListener("click", async () => {
     if (!lbWork) return;
-    const url = `${location.origin}${location.pathname}#${lbWork.n}`;
-    const ok = await copyText(url);
+    const ok = await copyText(workShareUrl(lbWork));
     toast(lbCopyLink, ok ? "已复制链接" : "复制失败");
   });
 
@@ -271,6 +280,20 @@
   function unique(arr) {
     return [...new Set(arr.filter(Boolean))];
   }
+  function workShareUrl(w) {
+    const slug = String(w.n).padStart(3, "0");
+    return `${SITE_ORIGIN}/w/${slug}/`;
+  }
+
+  function xIntentUrl(w) {
+    const params = new URLSearchParams({
+      text: `「${w.title}」· 兰影馆`,
+      url: workShareUrl(w),
+      via: "alanhuqi",
+    });
+    return `https://x.com/intent/tweet?${params.toString()}`;
+  }
+
   function fmtDate(iso) {
     if (!iso) return "";
     const [y, m, d] = iso.split("-");
