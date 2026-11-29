@@ -384,6 +384,11 @@ function imageSize(filePath) {
   return null;
 }
 
+function originalPostUrl(w) {
+  const url = String(w.url || "").trim();
+  return /^https?:\/\//i.test(url) ? url : "";
+}
+
 function xIntentUrl(w, canonical) {
   const params = new URLSearchParams({
     text: `「${w.title}」· 兰影馆`,
@@ -445,7 +450,7 @@ function pageHtml(w, prev, next) {
   const metaBits = [w.category, dateLabel, srcs.length > 1 ? `${srcs.length} 图` : ""]
     .filter(Boolean)
     .join(" · ");
-  const original = w.url || (w.id ? `https://x.com/alanhuqi/status/${w.id}` : "");
+  const original = originalPostUrl(w);
   const prompt = String(w.prompt || "").trim();
   const intent = xIntentUrl(w, canonical);
   const downloadName = `lanying-w${slug}-1${path.extname(primary) || ".jpg"}`;
@@ -672,6 +677,13 @@ function assertStaticPreview(file, html, expected) {
   if (!body.includes(`src="${relAsset(expected.primary)}"`)) {
     throw new Error(`${file} is missing the original artwork`);
   }
+  if (expected.postUrl) {
+    if (!body.includes(`href="${escapeHtml(expected.postUrl)}"`) || !body.includes(">查看原帖</a>")) {
+      throw new Error(`${file} is missing 查看原帖`);
+    }
+  } else if (body.includes(">查看原帖</a>") || body.includes("x.com/alanhuqi/status/")) {
+    throw new Error(`${file} invents an X post link`);
+  }
   const amp = html.replace(/&(?:amp|quot|lt|gt|#\d+|#x[\da-fA-F]+);/g, "");
   if (amp.includes("&")) throw new Error(`${file} has a raw ampersand`);
   if (!html.includes(">分享到 X</a>")) throw new Error(`${file} is missing 分享到 X`);
@@ -700,6 +712,7 @@ function pagesFor(works) {
         fileSha256(path.join(ROOT, cardRel))
       ),
       primary: w.srcs[0],
+      postUrl: originalPostUrl(w),
       canonical: `${SITE_ORIGIN}/w/${slug}/`,
     });
     pages.set(slug, html);

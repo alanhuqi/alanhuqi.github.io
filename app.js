@@ -173,7 +173,11 @@
     const prompt = (w.prompt || "").trim();
     lbPrompt.textContent = prompt || "暂未取到提示词";
     lbCopyPrompt.disabled = !prompt;
-    lbOriginal.href = w.url || `https://x.com/alanhuqi/status/${w.id}`;
+    const postUrl = String(w.url || "").trim();
+    const hasPost = /^https?:\/\//i.test(postUrl);
+    lbOriginal.hidden = !hasPost;
+    if (hasPost) lbOriginal.href = postUrl;
+    else lbOriginal.removeAttribute("href");
     lbShare.href = xIntentUrl(w);
     lbShare.dataset.shareUrl = workShareUrl(w);
     lbShare.setAttribute("aria-label", `把「${w.title}」分享到 X`);
