@@ -12,13 +12,16 @@
 
 这些页面是静态 HTML，打开即可看到作品，并带有 Open Graph 与 Twitter Card（`summary_large_image`）。发到 X 时，预览图和标题来自页面里的标签；地址形如 `/#116` 的片段不会被 X 的抓取程序读取。
 
-`w/` 由脚本根据 `works.js` 生成。新增或修改作品后，在仓库根目录执行：
+X 的大卡片大约是 1.91:1。直接把竖图交给它会裁掉画面上下。每幅作品另有一张 1200×630 的分享图（`img/og/wNNN.jpg`）：整幅原作按比例放进横图，不裁切，空出的位置用同一张图放大虚化后的画面补上。`og:image`、`og:image:secure_url` 和 `twitter:image` 指向这张横图。作品页和展厅里显示的仍是 `img/` 里的原图。
+
+`w/` 与 `img/og/` 由脚本根据 `works.js` 生成。首次或换机器后先安装依赖，再在仓库根目录执行：
 
 ```bash
+npm install
 node scripts/build-shares.js
 ```
 
-只检查已生成的页面是否与 `works.js` 一致、且不改文件：
+只检查已生成的页面和分享图是否与 `works.js` 一致、且不改文件：
 
 ```bash
 node scripts/build-shares.js --check

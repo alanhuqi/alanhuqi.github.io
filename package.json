@@ -1,0 +1,12 @@
+{
+  "name": "lanyingguan",
+  "private": true,
+  "description": "Build scripts for the 兰影馆 static gallery",
+  "scripts": {
+    "shares": "node scripts/build-shares.js",
+    "shares:check": "node scripts/build-shares.js --check"
+  },
+  "devDependencies": {
+    "sharp": "0.34.5"
+  }
+}
