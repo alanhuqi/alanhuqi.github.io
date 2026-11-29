@@ -1,18 +1,26 @@
 #!/usr/bin/env node
 /**
- * Regenerate crawlable per-work pages from works.js.
+ * Regenerate crawlable per-work pages and X share cards from works.js.
  *
- *   node scripts/build-shares.js          # write w/NNN/index.html
- *   node scripts/build-shares.js --check  # fail if w/ is stale, write nothing
+ *   npm install
+ *   node scripts/build-shares.js          # write w/NNN/index.html and img/og/wNNN.jpg
+ *   node scripts/build-shares.js --check  # fail if pages or cards are stale; write nothing
  *
  * Each page is static HTML. Open Graph and Twitter Card tags are in the
  * initial document so X can preview the work without running the gallery.
  * Share URLs look like https://alanhuqi.github.io/w/001/
  *
+ * og:image, og:image:secure_url, and twitter:image point at img/og/wNNN.jpg
+ * (1200×630, about 1.91:1). The card fits the whole primary portrait inside
+ * that frame and fills the leftover space with a blurred enlargement of the
+ * same picture, so X's wide card does not crop the artwork. The work page
+ * and the gallery still show the original files under img/.
+ *
  * SITE_ORIGIN must match the constant in app.js.
  */
 "use strict";
 
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
@@ -20,7 +28,27 @@ const vm = require("vm");
 const ROOT = path.resolve(__dirname, "..");
 const SITE_ORIGIN = "https://alanhuqi.github.io";
 const OUT_DIR = path.join(ROOT, "w");
+const CARD_DIR = path.join(ROOT, "img", "og");
 const CHECK = process.argv.includes("--check");
+
+// X's summary_large_image card is about 1.91:1 (1200×630). Clients that
+// paint it nearer 2:1 trim roughly 15px from the top and bottom, so the
+// portrait is inset by padY and the blur fills that margin.
+const CARD = {
+  width: 1200,
+  height: 630,
+  padX: 36,
+  padY: 22,
+  washAlpha: 0.16,
+  washRgb: [28, 42, 51],
+  brightness: 0.86,
+  saturation: 0.75,
+  quality: 88,
+  blurW: 96,
+  blurH: 50,
+  blurSigma: 3,
+};
+const CARD_MAX_BYTES = 5 * 1024 * 1024;
 
 const FAVICON =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='4' y='4' width='56' height='56' fill='none' stroke='%232a4a52' stroke-width='2'/%3E%3Ctext x='32' y='44' text-anchor='middle' font-size='32' font-family='serif' fill='%232a4a52'%3E兰%3C/text%3E%3C/svg%3E";
@@ -60,6 +88,223 @@ function assertGalleryWired() {
 
 function pad(n) {
   return String(n).padStart(3, "0");
+}
+
+function shareCardRel(n) {
+  return `img/og/w${pad(n)}.jpg`;
+}
+
+function cardStamp() {
+  return [
+    "v1",
+    `${CARD.width}x${CARD.height}`,
+    `pad${CARD.padX}x${CARD.padY}`,
+    `wash${CARD.washAlpha}`,
+    `b${CARD.brightness}`,
+    `s${CARD.saturation}`,
+    `blur${CARD.blurW}x${CARD.blurH}s${CARD.blurSigma}`,
+    `q${CARD.quality}`,
+  ].join(" ");
+}
+
+function fileSha256(filePath) {
+  return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+}
+
+function cardComment(rel, srcSha, cardSha) {
+  return `share-card: ${rel} ${cardStamp()} src:${srcSha} card:${cardSha}`;
+}
+
+function loadSharp() {
+  try {
+    return require("sharp");
+  } catch (err) {
+    throw new Error("Building share cards needs sharp. From the repo root, run: npm install");
+  }
+}
+
+function orientedSize(meta) {
+  const orientation = meta.orientation || 1;
+  const swap = orientation >= 5 && orientation <= 8;
+  return {
+    width: swap ? meta.height : meta.width,
+    height: swap ? meta.width : meta.height,
+  };
+}
+
+function containBox(srcW, srcH) {
+  const maxW = CARD.width - CARD.padX * 2;
+  const maxH = CARD.height - CARD.padY * 2;
+  if (!(srcW > 0) || !(srcH > 0)) throw new Error("image has no pixels");
+  const scale = Math.min(maxW / srcW, maxH / srcH);
+  const dw = Math.max(1, Math.floor(srcW * scale));
+  const dh = Math.max(1, Math.floor(srcH * scale));
+  const left = Math.floor((CARD.width - dw) / 2);
+  const top = Math.floor((CARD.height - dh) / 2);
+  return { dw, dh, left, top };
+}
+
+async function renderShareCard(sharp, srcPath) {
+  const meta = await sharp(srcPath).metadata();
+  const { width: srcW, height: srcH } = orientedSize(meta);
+  const { dw, dh, left, top } = containBox(srcW, srcH);
+  if (Math.abs(dw * srcH - dh * srcW) > srcW + srcH) {
+    throw new Error(`share card changed the aspect of ${srcPath}`);
+  }
+  // A 2:1 center crop of this 1.91:1 card hides about 15px top and bottom.
+  const cropY = Math.floor((CARD.height - Math.round(CARD.width / 2)) / 2);
+  if (top < cropY || top + dh > CARD.height - cropY) {
+    throw new Error(`portrait in ${srcPath} would be clipped by a 2:1 card crop`);
+  }
+
+  const background = await sharp(srcPath)
+    .rotate()
+    .resize(CARD.width, CARD.height, { fit: "cover", position: "centre", kernel: "lanczos3" })
+    .resize(CARD.blurW, CARD.blurH, { fit: "fill", kernel: "lanczos3" })
+    .blur(CARD.blurSigma)
+    .resize(CARD.width, CARD.height, { fit: "fill", kernel: "lanczos3" })
+    .modulate({ brightness: CARD.brightness, saturation: CARD.saturation })
+    .removeAlpha()
+    .toBuffer();
+
+  const [wr, wg, wb] = CARD.washRgb;
+  const wash = await sharp({
+    create: {
+      width: CARD.width,
+      height: CARD.height,
+      channels: 4,
+      background: { r: wr, g: wg, b: wb, alpha: CARD.washAlpha },
+    },
+  })
+    .png()
+    .toBuffer();
+
+  const foreground = await sharp(srcPath)
+    .rotate()
+    .resize(dw, dh, { fit: "fill", kernel: "lanczos3" })
+    .removeAlpha()
+    .png()
+    .toBuffer();
+
+  const card = await sharp(background)
+    .composite([
+      { input: wash },
+      { input: foreground, left, top },
+    ])
+    .jpeg({
+      quality: CARD.quality,
+      mozjpeg: true,
+      chromaSubsampling: "4:2:0",
+      progressive: false,
+      optimizeCoding: true,
+    })
+    .toBuffer();
+
+  const dims = imageSize(card);
+  if (!dims || dims.width !== CARD.width || dims.height !== CARD.height) {
+    throw new Error(`share card for ${srcPath} is not ${CARD.width}x${CARD.height}`);
+  }
+  if (card.length >= CARD_MAX_BYTES) {
+    throw new Error(`share card for ${srcPath} is over 5MB`);
+  }
+  await assertCardContainsSource(sharp, card, srcPath, { dw, dh, left, top });
+  return card;
+}
+
+async function assertCardContainsSource(sharp, card, srcPath, box) {
+  const fitted = await sharp(srcPath)
+    .rotate()
+    .resize(box.dw, box.dh, { fit: "fill", kernel: "lanczos3" })
+    .removeAlpha()
+    .raw()
+    .toBuffer();
+  const decoded = await sharp(card).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const channels = decoded.info.channels;
+  let sum = 0;
+  let n = 0;
+  const step = 5;
+  for (let y = 3; y < box.dh - 3; y += step) {
+    for (let x = 3; x < box.dw - 3; x += step) {
+      const si = (y * box.dw + x) * 3;
+      const di = ((box.top + y) * CARD.width + (box.left + x)) * channels;
+      for (let k = 0; k < 3; k++) {
+        sum += Math.abs(fitted[si + k] - decoded.data[di + k]);
+        n += 1;
+      }
+    }
+  }
+  const mad = n ? sum / n : Infinity;
+  if (mad > 8) {
+    throw new Error(`share card does not contain the full portrait of ${srcPath} (mean difference ${mad.toFixed(2)})`);
+  }
+}
+
+async function mapPool(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  async function worker() {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      out[index] = await fn(items[index], index);
+    }
+  }
+  const workers = Math.min(limit, items.length);
+  await Promise.all(Array.from({ length: workers }, () => worker()));
+  return out;
+}
+
+async function buildCards(works) {
+  const sharp = loadSharp();
+  fs.mkdirSync(CARD_DIR, { recursive: true });
+  const expected = new Set();
+  let written = 0;
+  let unchanged = 0;
+  await mapPool(works, 3, async (w) => {
+    const name = `w${pad(w.n)}.jpg`;
+    expected.add(name);
+    const dest = path.join(CARD_DIR, name);
+    const buf = await renderShareCard(sharp, path.join(ROOT, w.srcs[0]));
+    const prev = fs.existsSync(dest) ? fs.readFileSync(dest) : null;
+    if (prev && prev.equals(buf)) {
+      unchanged += 1;
+      return;
+    }
+    fs.writeFileSync(dest, buf);
+    written += 1;
+  });
+  for (const name of fs.readdirSync(CARD_DIR)) {
+    if (!expected.has(name)) fs.rmSync(path.join(CARD_DIR, name), { force: true });
+  }
+  console.log(`Share cards in img/og/: ${written} written, ${unchanged} unchanged`);
+}
+
+function assertCardsOnDisk(works) {
+  const problems = [];
+  if (!fs.existsSync(CARD_DIR)) {
+    problems.push("missing img/og/");
+    return problems;
+  }
+  const expected = new Set(works.map((w) => `w${pad(w.n)}.jpg`));
+  for (const name of fs.readdirSync(CARD_DIR)) {
+    if (!expected.has(name)) problems.push(`extra img/og/${name}`);
+  }
+  for (const w of works) {
+    const rel = shareCardRel(w.n);
+    const file = path.join(ROOT, rel);
+    if (!fs.existsSync(file)) {
+      problems.push(`missing ${rel}`);
+      continue;
+    }
+    const size = fs.statSync(file).size;
+    if (size < 8000) problems.push(`${rel} is unexpectedly small`);
+    if (size >= CARD_MAX_BYTES) problems.push(`${rel} is over 5MB`);
+    const dims = imageSize(file);
+    if (!dims || dims.width !== CARD.width || dims.height !== CARD.height) {
+      problems.push(`${rel} is not ${CARD.width}x${CARD.height}`);
+    }
+  }
+  return problems;
 }
 
 function escapeHtml(s) {
@@ -107,7 +352,7 @@ function metaDesc(w) {
 }
 
 function imageSize(filePath) {
-  const buf = fs.readFileSync(filePath);
+  const buf = Buffer.isBuffer(filePath) ? filePath : fs.readFileSync(filePath);
   if (buf.length > 24 && buf[0] === 0x89 && buf.toString("ascii", 1, 4) === "PNG") {
     return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
   }
@@ -137,14 +382,6 @@ function imageSize(filePath) {
     i += 2 + seglen;
   }
   return null;
-}
-
-function imageType(rel) {
-  const ext = path.extname(rel).toLowerCase();
-  if (ext === ".png") return "image/png";
-  if (ext === ".webp") return "image/webp";
-  if (ext === ".gif") return "image/gif";
-  return "image/jpeg";
 }
 
 function xIntentUrl(w, canonical) {
@@ -196,9 +433,14 @@ function pageHtml(w, prev, next) {
   const desc = metaDesc(w);
   const srcs = w.srcs || [];
   const primary = srcs[0];
-  const imageUrl = absAsset(primary);
+  const cardRel = shareCardRel(n);
+  const imageUrl = absAsset(cardRel);
   const alt0 = (w.alts && w.alts[0]) || title;
-  const dims = imageSize(path.join(ROOT, primary));
+  const cardNote = cardComment(
+    cardRel,
+    fileSha256(path.join(ROOT, primary)),
+    fileSha256(path.join(ROOT, cardRel))
+  );
   const dateLabel = fmtDate(w.date);
   const metaBits = [w.category, dateLabel, srcs.length > 1 ? `${srcs.length} 图` : ""]
     .filter(Boolean)
@@ -219,10 +461,10 @@ function pageHtml(w, prev, next) {
     metaProp("og:url", canonical),
     metaProp("og:image", imageUrl),
     metaProp("og:image:secure_url", imageUrl),
-    metaProp("og:image:type", imageType(primary)),
+    metaProp("og:image:type", "image/jpeg"),
     metaProp("og:image:alt", alt0),
-    dims ? metaProp("og:image:width", String(dims.width)) : "",
-    dims ? metaProp("og:image:height", String(dims.height)) : "",
+    metaProp("og:image:width", String(CARD.width)),
+    metaProp("og:image:height", String(CARD.height)),
     metaName("twitter:card", "summary_large_image"),
     metaName("twitter:site", "@alanhuqi"),
     metaName("twitter:creator", "@alanhuqi"),
@@ -265,6 +507,7 @@ function pageHtml(w, prev, next) {
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>${escapeHtml(title)} · 兰影馆</title>
 ${headMeta}
+  <!-- ${cardNote} -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600&amp;family=Noto+Serif+SC:wght@500;600;700&amp;display=swap" rel="stylesheet" />
@@ -404,14 +647,30 @@ function assertStaticPreview(file, html, expected) {
     `name="twitter:description" content="${escapeHtml(expected.desc)}"`,
     `name="description" content="${escapeHtml(expected.desc)}"`,
     `property="og:image" content="${expected.imageUrl}"`,
+    `property="og:image:secure_url" content="${expected.imageUrl}"`,
+    `property="og:image:width" content="${CARD.width}"`,
+    `property="og:image:height" content="${CARD.height}"`,
+    `property="og:image:type" content="image/jpeg"`,
     `name="twitter:image" content="${expected.imageUrl}"`,
     `property="og:url" content="${expected.canonical}"`,
+    `<!-- ${expected.cardNote} -->`,
   ];
   for (const s of required) {
     if (!head.includes(s)) throw new Error(`${file} missing ${s}`);
   }
-  if (!expected.imageUrl.startsWith("https://alanhuqi.github.io/img/")) {
-    throw new Error(`${file} og:image is not an absolute image on this site`);
+  const cardUrl = `${SITE_ORIGIN}/${expected.cardRel}`;
+  if (expected.imageUrl !== cardUrl) {
+    throw new Error(`${file} og:image is not the share card`);
+  }
+  if (!cardUrl.startsWith("https://alanhuqi.github.io/img/og/")) {
+    throw new Error(`${file} og:image is not an absolute share card on this site`);
+  }
+  const body = html.slice(bodyStart);
+  if (body.includes("img/og/")) {
+    throw new Error(`${file} shows the share card instead of the artwork`);
+  }
+  if (!body.includes(`src="${relAsset(expected.primary)}"`)) {
+    throw new Error(`${file} is missing the original artwork`);
   }
   const amp = html.replace(/&(?:amp|quot|lt|gt|#\d+|#x[\da-fA-F]+);/g, "");
   if (amp.includes("&")) throw new Error(`${file} has a raw ampersand`);
@@ -429,10 +688,18 @@ function pagesFor(works) {
     const next = i < ordered.length - 1 ? ordered[i + 1] : null;
     const slug = pad(w.n);
     const html = pageHtml(w, prev, next);
+    const cardRel = shareCardRel(w.n);
     assertStaticPreview(slug, html, {
       title: String(w.title).trim(),
       desc: metaDesc(w),
-      imageUrl: absAsset(w.srcs[0]),
+      imageUrl: absAsset(cardRel),
+      cardRel,
+      cardNote: cardComment(
+        cardRel,
+        fileSha256(path.join(ROOT, w.srcs[0])),
+        fileSha256(path.join(ROOT, cardRel))
+      ),
+      primary: w.srcs[0],
       canonical: `${SITE_ORIGIN}/w/${slug}/`,
     });
     pages.set(slug, html);
@@ -449,10 +716,21 @@ function cleanStale() {
   }
 }
 
-function main() {
+async function main() {
   assertGalleryWired();
   const works = loadWorks();
   preflight(works);
+  if (!CHECK) await buildCards(works);
+  const cardProblems = assertCardsOnDisk(works);
+  if (cardProblems.length) {
+    console.error(cardProblems.slice(0, 20).join("\n"));
+    if (cardProblems.length > 20) console.error(`…and ${cardProblems.length - 20} more`);
+    throw new Error(
+      CHECK
+        ? `${cardProblems.length} share card(s) are missing or the wrong size. Run: node scripts/build-shares.js`
+        : `${cardProblems.length} share card(s) failed to write`
+    );
+  }
   const pages = pagesFor(works);
 
   if (CHECK) {
@@ -476,7 +754,7 @@ function main() {
       if (problems.length > 20) console.error(`…and ${problems.length - 20} more`);
       throw new Error(`${problems.length} share page(s) do not match works.js. Run: node scripts/build-shares.js`);
     }
-    console.log(`OK: ${pages.size} share pages match works.js`);
+    console.log(`OK: ${pages.size} share pages and img/og cards match works.js`);
     return;
   }
 
@@ -493,9 +771,7 @@ function main() {
   console.log(`  ${SITE_ORIGIN}/w/${last}/`);
 }
 
-try {
-  main();
-} catch (err) {
+main().catch((err) => {
   console.error(err.message || err);
   process.exit(1);
-}
+});
