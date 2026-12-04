@@ -4,7 +4,11 @@
  *
  *   npm install
  *   node scripts/build-shares.js          # write w/NNN/index.html and img/og/wNNN.jpg
+ *   node scripts/build-shares.js --pages  # rewrite w/NNN/index.html only; leave img/og alone
  *   node scripts/build-shares.js --check  # fail if pages or cards are stale; write nothing
+ *
+ * Each page's meta line includes a view-count slot. viewcount.js fills it
+ * from the canonical share URL. Regenerating pages keeps that markup.
  *
  * Each page is static HTML. Open Graph and Twitter Card tags are in the
  * initial document so X can preview the work without running the gallery.
@@ -30,6 +34,7 @@ const SITE_ORIGIN = "https://alanhuqi.github.io";
 const OUT_DIR = path.join(ROOT, "w");
 const CARD_DIR = path.join(ROOT, "img", "og");
 const CHECK = process.argv.includes("--check");
+const PAGES_ONLY = process.argv.includes("--pages");
 
 // X's summary_large_image card is about 1.91:1 (1200×630). Clients that
 // paint it nearer 2:1 trim roughly 15px from the top and bottom, so the
@@ -83,6 +88,30 @@ function assertGalleryWired() {
   }
   if (!indexHtml.includes('id="lb-share"')) {
     throw new Error('index.html is missing the share control (id="lb-share")');
+  }
+  if (!indexHtml.includes('<script src="viewcount.js"></script>')) {
+    throw new Error("index.html must load viewcount.js before the gallery script");
+  }
+  const viewSrc = indexHtml.indexOf('<script src="viewcount.js"></script>');
+  const appSrc = indexHtml.indexOf('<script src="app.js"></script>');
+  if (viewSrc < 0 || appSrc < 0 || viewSrc > appSrc) {
+    throw new Error("viewcount.js must load before app.js");
+  }
+  if (!appJs.includes("LanyingViews.show(countEl, workShareUrl(w))")) {
+    throw new Error("lightbox must count workShareUrl through LanyingViews.show");
+  }
+  const counter = fs.readFileSync(path.join(ROOT, "viewcount.js"), "utf8");
+  if (!counter.includes("https://events.vercount.one/api/v2/log")) {
+    throw new Error("viewcount.js must post to the Vercount v2 log API");
+  }
+  if (!counter.includes("vercount_uv_")) {
+    throw new Error("viewcount.js must use the Vercount UV cookie name");
+  }
+  if (!counter.includes("page_pv")) {
+    throw new Error("viewcount.js must display page_pv");
+  }
+  if (counter.includes("events.vercount.one/js") && counter.includes("createElement(\"script\")")) {
+    throw new Error("viewcount.js must not load the official drop-in script");
   }
 }
 
@@ -450,6 +479,7 @@ function pageHtml(w, prev, next) {
   const metaBits = [w.category, dateLabel, srcs.length > 1 ? `${srcs.length} 图` : ""]
     .filter(Boolean)
     .join(" · ");
+  const viewCount = `<span class="view-count" data-view-url="${escapeHtml(canonical)}" hidden></span>`;
   const original = originalPostUrl(w);
   const prompt = String(w.prompt || "").trim();
   const intent = xIntentUrl(w, canonical);
@@ -550,7 +580,7 @@ ${figures}
         <div class="share-copy">
           <p class="card-num">No.${slug}</p>
           <h1>${escapeHtml(title)}</h1>
-          <p class="share-meta">${escapeHtml(metaBits)}</p>
+          <p class="share-meta">${escapeHtml(metaBits)}${viewCount}</p>
           <p class="share-desc">${escapeHtml(w.desc || "")}</p>
           <div class="share-actions">
             <a class="share-x" href="${escapeHtml(intent)}" target="_blank" rel="noopener noreferrer">分享到 X</a>
@@ -579,6 +609,7 @@ ${figures}
     <p>兰影馆 · 作品与提示词版权归 <a href="https://x.com/alanhuqi" target="_blank" rel="noopener noreferrer">@alanhuqi</a> 所有</p>
   </footer>
 
+  <script src="../../viewcount.js"></script>
   <script>
     (() => {
       const copyBtn = document.getElementById("copy-link");
@@ -687,6 +718,17 @@ function assertStaticPreview(file, html, expected) {
   const amp = html.replace(/&(?:amp|quot|lt|gt|#\d+|#x[\da-fA-F]+);/g, "");
   if (amp.includes("&")) throw new Error(`${file} has a raw ampersand`);
   if (!html.includes(">分享到 X</a>")) throw new Error(`${file} is missing 分享到 X`);
+  const countMarkup = `<span class="view-count" data-view-url="${escapeHtml(expected.canonical)}" hidden></span>`;
+  const metaLine = body.match(/<p class="share-meta">([\s\S]*?)<\/p>/);
+  if (!metaLine || !metaLine[1].includes(countMarkup)) {
+    throw new Error(`${file} view count must sit in the meta line`);
+  }
+  if (!body.includes('<script src="../../viewcount.js"></script>')) {
+    throw new Error(`${file} is missing viewcount.js`);
+  }
+  if (body.includes("events.vercount.one") || /<img\b[^>]*vercount/i.test(body)) {
+    throw new Error(`${file} must count from viewcount.js, not a drop-in script or pixel`);
+  }
   if (html.indexOf('name="twitter:card"') > headEnd) {
     throw new Error(`${file} twitter card is outside head`);
   }
@@ -733,7 +775,7 @@ async function main() {
   assertGalleryWired();
   const works = loadWorks();
   preflight(works);
-  if (!CHECK) await buildCards(works);
+  if (!CHECK && !PAGES_ONLY) await buildCards(works);
   const cardProblems = assertCardsOnDisk(works);
   if (cardProblems.length) {
     console.error(cardProblems.slice(0, 20).join("\n"));
