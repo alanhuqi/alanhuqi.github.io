@@ -443,6 +443,7 @@ button, input { font: inherit; }
 .share-photo { margin: 0 0 0.9rem; }
 .share-photo img {
   width: 100%;
+  height: auto;
   border-radius: var(--radius);
   border: 1px solid var(--line);
   box-shadow: var(--shadow);

@@ -3,9 +3,9 @@
  * Regenerate crawlable per-work pages and X share cards from works.js.
  *
  *   npm install
- *   node scripts/build-shares.js          # write w/NNN/index.html and img/og/wNNN.jpg
- *   node scripts/build-shares.js --pages  # rewrite w/NNN/index.html only; leave img/og alone
- *   node scripts/build-shares.js --check  # fail if pages or cards are stale; write nothing
+ *   node scripts/build-shares.js          # write pages, share cards, and cache-bust URLs
+ *   node scripts/build-shares.js --pages  # rewrite pages and cache-bust URLs; leave img/og bytes alone
+ *   node scripts/build-shares.js --check  # fail if pages, cards, or cache-bust URLs are stale
  *
  * Each page's meta line includes a view-count slot. viewcount.js fills it
  * from the canonical share URL. Regenerating pages keeps that markup.
@@ -14,11 +14,20 @@
  * initial document so X can preview the work without running the gallery.
  * Share URLs look like https://alanhuqi.github.io/w/001/
  *
- * og:image, og:image:secure_url, and twitter:image point at img/og/wNNN.jpg
- * (1200×630, about 1.91:1). The card fits the whole primary portrait inside
- * that frame and fills the leftover space with a blurred enlargement of the
- * same picture, so X's wide card does not crop the artwork. The work page
- * and the gallery still show the original files under img/.
+ * og:image, og:image:secure_url, and twitter:image point at a 1200×630 card
+ * (about 1.91:1). The card fits the whole primary portrait inside that frame
+ * and fills the leftover space with a blurred enlargement of the same
+ * picture, so X's wide card does not crop the artwork. The work page and the
+ * gallery still show the files under img/.
+ *
+ * An unchanged card stays at img/og/wNNN.jpg. When the rendered bytes differ,
+ * the card is written to img/og/wNNN-<8 hex sha256>.jpg and the previous file
+ * for that work is removed. The new filename is the URL X will fetch; a query
+ * string on the old name is not used.
+ *
+ * index.html and every share page get ?v=<12 hex sha256> on the static assets
+ * they load (style.css, and works.js / viewcount.js / app.js where referenced).
+ * Re-running this script after one of those files changes refreshes the URLs.
  *
  * SITE_ORIGIN must match the constant in app.js.
  */
@@ -54,6 +63,9 @@ const CARD = {
   blurSigma: 3,
 };
 const CARD_MAX_BYTES = 5 * 1024 * 1024;
+const CARD_HASH_LEN = 8;
+const ASSET_HASH_LEN = 12;
+const BUST_ASSETS = ["style.css", "works.js", "viewcount.js", "app.js"];
 
 const FAVICON =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='4' y='4' width='56' height='56' fill='none' stroke='%232a4a52' stroke-width='2'/%3E%3Ctext x='32' y='44' text-anchor='middle' font-size='32' font-family='serif' fill='%232a4a52'%3E兰%3C/text%3E%3C/svg%3E";
@@ -89,13 +101,14 @@ function assertGalleryWired() {
   if (!indexHtml.includes('id="lb-share"')) {
     throw new Error('index.html is missing the share control (id="lb-share")');
   }
-  if (!indexHtml.includes('<script src="viewcount.js"></script>')) {
-    throw new Error("index.html must load viewcount.js before the gallery script");
+  const worksSrc = scriptTagIndex(indexHtml, "works.js");
+  const viewSrc = scriptTagIndex(indexHtml, "viewcount.js");
+  const appSrc = scriptTagIndex(indexHtml, "app.js");
+  if (worksSrc < 0 || viewSrc < 0 || appSrc < 0 || !(worksSrc < viewSrc && viewSrc < appSrc)) {
+    throw new Error("index.html must load works.js, then viewcount.js, then app.js");
   }
-  const viewSrc = indexHtml.indexOf('<script src="viewcount.js"></script>');
-  const appSrc = indexHtml.indexOf('<script src="app.js"></script>');
-  if (viewSrc < 0 || appSrc < 0 || viewSrc > appSrc) {
-    throw new Error("viewcount.js must load before app.js");
+  if (!/href="style\.css(?:\?v=[a-f0-9]+)?"/.test(indexHtml)) {
+    throw new Error("index.html must link style.css");
   }
   if (!appJs.includes("LanyingViews.show(countEl, workShareUrl(w))")) {
     throw new Error("lightbox must count workShareUrl through LanyingViews.show");
@@ -119,8 +132,75 @@ function pad(n) {
   return String(n).padStart(3, "0");
 }
 
+function scriptTagIndex(html, file) {
+  const re = new RegExp(
+    `<script src="(?:\\./)?${file.replace(/\./g, "\\.")}(?:\\?v=[a-f0-9]+)?"></script>`
+  );
+  const match = re.exec(html);
+  return match ? match.index : -1;
+}
+
+function legacyCardName(n) {
+  return `w${pad(n)}.jpg`;
+}
+
+function hashedCardName(n, buf) {
+  const hash = crypto.createHash("sha256").update(buf).digest("hex").slice(0, CARD_HASH_LEN);
+  return `w${pad(n)}-${hash}.jpg`;
+}
+
+function cardNamesOnDisk(n) {
+  if (!fs.existsSync(CARD_DIR)) return [];
+  const slug = `w${pad(n)}`;
+  const hashed = new RegExp(`^${slug}-[a-f0-9]{${CARD_HASH_LEN}}\\.jpg$`);
+  return fs.readdirSync(CARD_DIR)
+    .filter((name) => name === `${slug}.jpg` || hashed.test(name))
+    .sort();
+}
+
 function shareCardRel(n) {
-  return `img/og/w${pad(n)}.jpg`;
+  const names = cardNamesOnDisk(n);
+  if (names.length !== 1) {
+    throw new Error(
+      `work ${n} needs exactly one share card in img/og/ (${legacyCardName(n)} or ${legacyCardName(n).replace(".jpg", "-<hash>.jpg")}), found ${names.length}`
+    );
+  }
+  const name = names[0];
+  if (name !== legacyCardName(n)) {
+    const hash = fileSha256(path.join(CARD_DIR, name)).slice(0, CARD_HASH_LEN);
+    if (name !== `w${pad(n)}-${hash}.jpg`) {
+      throw new Error(`img/og/${name} is not named for its contents`);
+    }
+  }
+  return `img/og/${name}`;
+}
+
+const assetVersionCache = new Map();
+
+function assetVersion(rel) {
+  if (!assetVersionCache.has(rel)) {
+    const digest = crypto
+      .createHash("sha256")
+      .update(fs.readFileSync(path.join(ROOT, rel)))
+      .digest("hex")
+      .slice(0, ASSET_HASH_LEN);
+    assetVersionCache.set(rel, digest);
+  }
+  return assetVersionCache.get(rel);
+}
+
+function bustHtmlAssets(html) {
+  let out = html;
+  for (const rel of BUST_ASSETS) {
+    const re = new RegExp(
+      `((?:src|href)=["'])((?:\\.\\.\\/)+|\\.\\/)?${rel.replace(/\./g, "\\.")}(?:\\?v=[a-f0-9]+)?(["'])`,
+      "g"
+    );
+    out = out.replace(re, (_, attr, prefix, quote) => {
+      return `${attr}${prefix || ""}${rel}?v=${assetVersion(rel)}${quote}`;
+    });
+  }
+  return out;
 }
 
 function cardStamp() {
@@ -287,13 +367,26 @@ async function buildCards(works) {
   const sharp = loadSharp();
   fs.mkdirSync(CARD_DIR, { recursive: true });
   const expected = new Set();
+  const addressed = [];
   let written = 0;
   let unchanged = 0;
   await mapPool(works, 3, async (w) => {
-    const name = `w${pad(w.n)}.jpg`;
-    expected.add(name);
-    const dest = path.join(CARD_DIR, name);
     const buf = await renderShareCard(sharp, path.join(ROOT, w.srcs[0]));
+    const legacyName = legacyCardName(w.n);
+    const hashedName = hashedCardName(w.n, buf);
+    const legacyPath = path.join(CARD_DIR, legacyName);
+    const hashedPath = path.join(CARD_DIR, hashedName);
+    const legacyBuf = fs.existsSync(legacyPath) ? fs.readFileSync(legacyPath) : null;
+    const hashedBuf = fs.existsSync(hashedPath) ? fs.readFileSync(hashedPath) : null;
+    // Keep the historical wNNN.jpg name while the bytes still match, so
+    // unrelated cards are not renamed. A new rendering gets a content hash
+    // in the filename; X will not recrawl a query string on the old URL.
+    let keep = hashedName;
+    if (legacyBuf && legacyBuf.equals(buf)) keep = legacyName;
+    else if (hashedBuf && hashedBuf.equals(buf)) keep = hashedName;
+    expected.add(keep);
+    if (keep !== legacyName) addressed.push(keep);
+    const dest = path.join(CARD_DIR, keep);
     const prev = fs.existsSync(dest) ? fs.readFileSync(dest) : null;
     if (prev && prev.equals(buf)) {
       unchanged += 1;
@@ -306,6 +399,9 @@ async function buildCards(works) {
     if (!expected.has(name)) fs.rmSync(path.join(CARD_DIR, name), { force: true });
   }
   console.log(`Share cards in img/og/: ${written} written, ${unchanged} unchanged`);
+  if (addressed.length) {
+    console.log(`Content-addressed cards: ${addressed.sort().join(", ")}`);
+  }
 }
 
 function assertCardsOnDisk(works) {
@@ -314,16 +410,20 @@ function assertCardsOnDisk(works) {
     problems.push("missing img/og/");
     return problems;
   }
-  const expected = new Set(works.map((w) => `w${pad(w.n)}.jpg`));
-  for (const name of fs.readdirSync(CARD_DIR)) {
-    if (!expected.has(name)) problems.push(`extra img/og/${name}`);
-  }
+  const expected = new Set();
   for (const w of works) {
-    const rel = shareCardRel(w.n);
-    const file = path.join(ROOT, rel);
-    if (!fs.existsSync(file)) {
-      problems.push(`missing ${rel}`);
+    const names = cardNamesOnDisk(w.n);
+    if (names.length !== 1) {
+      problems.push(`work ${w.n} has ${names.length} share cards (${names.join(", ") || "none"})`);
       continue;
+    }
+    const name = names[0];
+    expected.add(name);
+    const rel = `img/og/${name}`;
+    const file = path.join(CARD_DIR, name);
+    if (name !== legacyCardName(w.n)) {
+      const hash = fileSha256(file).slice(0, CARD_HASH_LEN);
+      if (name !== `w${pad(w.n)}-${hash}.jpg`) problems.push(`${rel} is not named for its contents`);
     }
     const size = fs.statSync(file).size;
     if (size < 8000) problems.push(`${rel} is unexpectedly small`);
@@ -332,6 +432,9 @@ function assertCardsOnDisk(works) {
     if (!dims || dims.width !== CARD.width || dims.height !== CARD.height) {
       problems.push(`${rel} is not ${CARD.width}x${CARD.height}`);
     }
+  }
+  for (const name of fs.readdirSync(CARD_DIR)) {
+    if (!expected.has(name)) problems.push(`extra img/og/${name}`);
   }
   return problems;
 }
@@ -723,8 +826,13 @@ function assertStaticPreview(file, html, expected) {
   if (!metaLine || !metaLine[1].includes(countMarkup)) {
     throw new Error(`${file} view count must sit in the meta line`);
   }
-  if (!body.includes('<script src="../../viewcount.js"></script>')) {
-    throw new Error(`${file} is missing viewcount.js`);
+  const viewTag = `<script src="${relAsset("viewcount.js")}?v=${assetVersion("viewcount.js")}"></script>`;
+  if (!body.includes(viewTag)) {
+    throw new Error(`${file} is missing cache-busted viewcount.js`);
+  }
+  const cssHref = `href="${relAsset("style.css")}?v=${assetVersion("style.css")}"`;
+  if (!html.includes(cssHref)) {
+    throw new Error(`${file} is missing cache-busted style.css`);
   }
   if (body.includes("events.vercount.one") || /<img\b[^>]*vercount/i.test(body)) {
     throw new Error(`${file} must count from viewcount.js, not a drop-in script or pixel`);
@@ -741,7 +849,7 @@ function pagesFor(works) {
     const prev = i > 0 ? ordered[i - 1] : null;
     const next = i < ordered.length - 1 ? ordered[i + 1] : null;
     const slug = pad(w.n);
-    const html = pageHtml(w, prev, next);
+    const html = bustHtmlAssets(pageHtml(w, prev, next));
     const cardRel = shareCardRel(w.n);
     assertStaticPreview(slug, html, {
       title: String(w.title).trim(),
@@ -804,12 +912,20 @@ async function main() {
         if (/^\d{3}$/.test(name) && !pages.has(name)) problems.push(`extra w/${name}/`);
       }
     }
+    const indexPath = path.join(ROOT, "index.html");
+    const indexDisk = fs.readFileSync(indexPath, "utf8");
+    const indexNext = bustHtmlAssets(indexDisk);
+    if (indexDisk !== indexNext) problems.push("stale index.html cache-bust URLs");
+    for (const rel of BUST_ASSETS) {
+      const needle = `${rel}?v=${assetVersion(rel)}`;
+      if (!indexDisk.includes(needle)) problems.push(`index.html is missing ${needle}`);
+    }
     if (problems.length) {
       console.error(problems.slice(0, 20).join("\n"));
       if (problems.length > 20) console.error(`…and ${problems.length - 20} more`);
-      throw new Error(`${problems.length} share page(s) do not match works.js. Run: node scripts/build-shares.js`);
+      throw new Error(`${problems.length} share page(s) or cache-bust URL(s) do not match. Run: node scripts/build-shares.js`);
     }
-    console.log(`OK: ${pages.size} share pages and img/og cards match works.js`);
+    console.log(`OK: ${pages.size} share pages, img/og cards, and cache-bust URLs match`);
     return;
   }
 
@@ -818,6 +934,15 @@ async function main() {
     const dir = path.join(OUT_DIR, slug);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, "index.html"), html);
+  }
+  const indexPath = path.join(ROOT, "index.html");
+  const indexDisk = fs.readFileSync(indexPath, "utf8");
+  const indexNext = bustHtmlAssets(indexDisk);
+  if (indexDisk !== indexNext) {
+    fs.writeFileSync(indexPath, indexNext);
+    console.log("Updated cache-bust query strings in index.html");
+  } else {
+    console.log("index.html cache-bust query strings already current");
   }
   const first = pad(Math.min(...works.map((w) => w.n)));
   const last = pad(Math.max(...works.map((w) => w.n)));
