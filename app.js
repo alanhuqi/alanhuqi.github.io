@@ -145,6 +145,7 @@
   function openWork(n, imgIndex = 0, fromHash = false) {
     const w = findWork(n);
     if (!w) return;
+    const workChanged = !lbWork || Number(lbWork.n) !== Number(w.n);
     lbWork = w;
     lbIndex = Math.max(0, Math.min(imgIndex, (w.srcs || []).length - 1));
     lastFocus = document.activeElement;
@@ -155,6 +156,9 @@
     if (!fromHash) {
       history.replaceState(null, "", `#${w.n}`);
     }
+    // One count per open, keyed to the share URL, including when the
+    // visitor got here from the homepage lightbox rather than /w/NNN/.
+    if (workChanged) recordWorkView(w);
   }
 
   function paintLightbox() {
@@ -167,9 +171,17 @@
     lbTitle.textContent = w.title;
     lbDesc.textContent = w.desc || "";
     lbNum.textContent = `No.${String(w.n).padStart(3, "0")}${srcs.length > 1 ? ` · ${lbIndex + 1} / ${srcs.length}` : ""}`;
-    lbMeta.textContent = [w.category, w.date ? fmtDate(w.date) : ""]
-      .filter(Boolean)
-      .join(" · ");
+    const metaBits = [w.category, w.date ? fmtDate(w.date) : ""].filter(Boolean);
+    const prevCount = lbMeta.querySelector(".view-count");
+    const keepCount = prevCount && prevCount.dataset.work === String(w.n) ? prevCount : null;
+    lbMeta.textContent = metaBits.join(" · ");
+    const countEl = keepCount || document.createElement("span");
+    if (!keepCount) {
+      countEl.className = "view-count";
+      countEl.dataset.work = String(w.n);
+      countEl.hidden = true;
+    }
+    lbMeta.appendChild(countEl);
     const prompt = (w.prompt || "").trim();
     lbPrompt.textContent = prompt || "暂未取到提示词";
     lbCopyPrompt.disabled = !prompt;
@@ -185,6 +197,14 @@
       srcs.length > 1 || siblingWork(-1) ? "visible" : "hidden";
     document.getElementById("lb-next").style.visibility =
       srcs.length > 1 || siblingWork(1) ? "visible" : "hidden";
+  }
+
+  function recordWorkView(w) {
+    const countEl = lbMeta.querySelector(".view-count");
+    const views = window.LanyingViews;
+    if (!countEl || !views || typeof views.show !== "function") return;
+    if (countEl.dataset.work !== String(w.n)) return;
+    window.LanyingViews.show(countEl, workShareUrl(w));
   }
 
   function siblingWork(dir) {
