@@ -7189,5 +7189,18 @@ window.WORKS = [
   "alts": [
     "晴廊酒红缎面持夹全身（图1）"
   ]
-}
+},
+  {
+    n: 501,
+    id: "2135720196652609868",
+    title: "感觉差点什么？",
+    desc: "感觉差点什么？",
+    category: "时尚",
+    date: "2026-12-23",
+    url: "https://x.com/alanhuqi/status/2135720196652609868",
+    prompt: "暂未取到提示词",
+    srcs: ["img/w501-1.jpg"],
+    thumbs: ["img/th/w501-1.jpg"],
+    alts: ["感觉差点什么？（视频预览）"]
+  }
 ];
