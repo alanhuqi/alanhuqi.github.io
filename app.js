@@ -109,9 +109,12 @@
     const multi = (w.srcs || []).length > 1
       ? `<span class="badge">${w.srcs.length} 图</span>`
       : "";
+    const media = src
+      ? `<img src="${escapeAttr(src)}" data-full="${escapeAttr(full)}" alt="${escapeAttr(alt)}" loading="lazy" />`
+      : `<div class="prompt-only-tile" role="img" aria-label="仅提示词">仅提示词</div>`;
     return `<article class="card" data-n="${w.n}" tabindex="0" role="button" aria-label="打开作品 ${escapeAttr(w.title)}">
       <div class="card-media">
-        <img src="${escapeAttr(src)}" data-full="${escapeAttr(full)}" alt="${escapeAttr(alt)}" loading="lazy" />
+        ${media}
         ${multi}
       </div>
       <div class="card-body">
@@ -166,8 +169,29 @@
     const srcs = w.srcs || [];
     const alts = w.alts || [];
     const src = srcs[lbIndex] || "";
-    lbImage.src = src;
-    lbImage.alt = alts[lbIndex] || w.title || "";
+    const stage = lbImage.parentElement;
+    let note = stage.querySelector(".prompt-only-tile");
+    if (!src) {
+      lbImage.removeAttribute("src");
+      lbImage.hidden = true;
+      lbImage.alt = "";
+      if (!note) {
+        note = document.createElement("div");
+        note.className = "prompt-only-tile";
+        note.setAttribute("role", "img");
+        note.setAttribute("aria-label", "仅提示词");
+        note.textContent = "仅提示词";
+        stage.appendChild(note);
+      }
+      note.hidden = false;
+    } else {
+      lbImage.hidden = false;
+      lbImage.src = src;
+      lbImage.alt = alts[lbIndex] || w.title || "";
+      if (note) note.hidden = true;
+    }
+    const downloadBtn = document.getElementById("lb-download");
+    if (downloadBtn) downloadBtn.hidden = !src;
     lbTitle.textContent = w.title;
     lbDesc.textContent = w.desc || "";
     lbNum.textContent = `No.${String(w.n).padStart(3, "0")}${srcs.length > 1 ? ` · ${lbIndex + 1} / ${srcs.length}` : ""}`;

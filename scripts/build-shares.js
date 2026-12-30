@@ -363,6 +363,16 @@ async function mapPool(items, limit, fn) {
   return out;
 }
 
+
+async function renderPromptOnlyCard(sharp) {
+  const svg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${CARD.width}" height="${CARD.height}">
+    <rect width="100%" height="100%" fill="#e7e1d6"/>
+    <rect x="36" y="28" width="1128" height="574" fill="none" stroke="#2a4a52" stroke-width="2"/>
+    <text x="600" y="340" text-anchor="middle" font-size="92" font-family="Noto Serif CJK SC, Noto Serif SC, serif" fill="#2a4a52">仅提示词</text>
+  </svg>`);
+  return sharp(svg).jpeg({ quality: CARD.quality }).toBuffer();
+}
+
 async function buildCards(works) {
   const sharp = loadSharp();
   fs.mkdirSync(CARD_DIR, { recursive: true });
@@ -371,7 +381,9 @@ async function buildCards(works) {
   let written = 0;
   let unchanged = 0;
   await mapPool(works, 3, async (w) => {
-    const buf = await renderShareCard(sharp, path.join(ROOT, w.srcs[0]));
+    const buf = (w.srcs && w.srcs.length)
+      ? await renderShareCard(sharp, path.join(ROOT, w.srcs[0]))
+      : await renderPromptOnlyCard(sharp);
     const legacyName = legacyCardName(w.n);
     const hashedName = hashedCardName(w.n, buf);
     const legacyPath = path.join(CARD_DIR, legacyName);
@@ -548,7 +560,8 @@ function preflight(works) {
     seen.add(w.n);
     if (!String(w.title || "").trim()) throw new Error(`work ${w.n} is missing a title`);
     const srcs = w.srcs || [];
-    if (!srcs.length) throw new Error(`work ${w.n} is missing srcs`);
+    // A work may be published with a prompt and no image.
+    if (!srcs.length && !String(w.prompt || "").trim()) throw new Error(`work ${w.n} is missing srcs`);
     for (const src of srcs) {
       if (typeof src !== "string" || src.includes("..")) {
         throw new Error(`work ${w.n} has an unsafe image path`);
@@ -570,12 +583,13 @@ function pageHtml(w, prev, next) {
   const desc = metaDesc(w);
   const srcs = w.srcs || [];
   const primary = srcs[0];
+  const promptOnly = !primary;
   const cardRel = shareCardRel(n);
   const imageUrl = absAsset(cardRel);
-  const alt0 = (w.alts && w.alts[0]) || title;
+  const alt0 = promptOnly ? "仅提示词" : ((w.alts && w.alts[0]) || title);
   const cardNote = cardComment(
     cardRel,
-    fileSha256(path.join(ROOT, primary)),
+    promptOnly ? fileSha256(path.join(ROOT, cardRel)) : fileSha256(path.join(ROOT, primary)),
     fileSha256(path.join(ROOT, cardRel))
   );
   const dateLabel = fmtDate(w.date);
@@ -586,7 +600,7 @@ function pageHtml(w, prev, next) {
   const original = originalPostUrl(w);
   const prompt = String(w.prompt || "").trim();
   const intent = xIntentUrl(w, canonical);
-  const downloadName = `lanying-w${slug}-1${path.extname(primary) || ".jpg"}`;
+  const downloadName = `lanying-w${slug}-1${promptOnly ? ".jpg" : (path.extname(primary) || ".jpg")}`;
 
   const headMeta = [
     metaName("description", desc),
@@ -614,7 +628,9 @@ function pageHtml(w, prev, next) {
     .filter(Boolean)
     .join("\n");
 
-  const figures = srcs
+  const figures = promptOnly
+    ? `    <div class="share-photo prompt-only" role="img" aria-label="仅提示词"><p>仅提示词</p></div>`
+    : srcs
     .map((src, i) => {
       const alt = (w.alts && w.alts[i]) || `${title}（图${i + 1}）`;
       const size = imageSize(path.join(ROOT, src));
@@ -689,7 +705,7 @@ ${figures}
             <a class="share-x" href="${escapeHtml(intent)}" target="_blank" rel="noopener noreferrer">分享到 X</a>
             <button type="button" id="copy-link" data-url="${escapeHtml(canonical)}">复制链接</button>
             <button type="button" id="copy-prompt"${prompt ? "" : " disabled"}>复制提示词</button>
-            <a href="${relAsset(primary)}" download="${escapeHtml(downloadName)}">下载图片</a>
+            ${promptOnly ? "" : `<a href="${relAsset(primary)}" download="${escapeHtml(downloadName)}">下载图片</a>`}
             <a href="../../#${n}">在展厅中查看</a>${originalLink}
           </div>
           <p class="share-permalink">固定链接 <a href="${escapeHtml(canonical)}">${escapeHtml(canonical)}</a></p>
@@ -808,7 +824,10 @@ function assertStaticPreview(file, html, expected) {
   if (body.includes("img/og/")) {
     throw new Error(`${file} shows the share card instead of the artwork`);
   }
-  if (!body.includes(`src="${relAsset(expected.primary)}"`)) {
+  if (!expected.primary) {
+    if (!body.includes("仅提示词")) throw new Error(`${file} is missing 仅提示词`);
+    if (/<img\b/i.test(body)) throw new Error(`${file} prompt-only page should not include an image`);
+  } else if (!body.includes(`src="${relAsset(expected.primary)}"`)) {
     throw new Error(`${file} is missing the original artwork`);
   }
   if (expected.postUrl) {
@@ -858,10 +877,10 @@ function pagesFor(works) {
       cardRel,
       cardNote: cardComment(
         cardRel,
-        fileSha256(path.join(ROOT, w.srcs[0])),
+        (w.srcs && w.srcs[0]) ? fileSha256(path.join(ROOT, w.srcs[0])) : fileSha256(path.join(ROOT, cardRel)),
         fileSha256(path.join(ROOT, cardRel))
       ),
-      primary: w.srcs[0],
+      primary: (w.srcs && w.srcs[0]) || "",
       postUrl: originalPostUrl(w),
       canonical: `${SITE_ORIGIN}/w/${slug}/`,
     });
